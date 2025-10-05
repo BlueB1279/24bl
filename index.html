@@ -1,0 +1,527 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8" />
+  <title>🎨 Vẽ & Bay — Flappy Custom</title>
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <style>
+    :root { --bg: #87ceeb; --panel: rgba(255,255,255,0.9); }
+    *{box-sizing:border-box}
+    body {
+      margin:0;
+      font-family:system-ui,Segoe UI,Roboto,"Helvetica Neue",Arial;
+      background: var(--bg);
+      display:flex;
+      min-height:100vh;
+      align-items:center;
+      justify-content:center;
+      padding:16px;
+    }
+    .app {
+      width:100%;
+      max-width:980px;
+      background: linear-gradient(180deg, rgba(255,255,255,0.06), rgba(255,255,255,0.02));
+      border-radius:12px;
+      padding:12px;
+      box-shadow: 0 8px 24px rgba(0,0,0,0.12);
+      display:flex;
+      gap:12px;
+      flex-wrap:wrap;
+    }
+
+    /* Left: painter */
+    .left {
+      flex: 0 1 320px;
+      min-width:280px;
+      background:var(--panel);
+      padding:12px;
+      border-radius:10px;
+    }
+    .right {
+      flex:1 1 480px;
+      min-width:300px;
+      background:var(--panel);
+      padding:12px;
+      border-radius:10px;
+      display:flex;
+      flex-direction:column;
+      align-items:center;
+    }
+
+    h2 { margin:8px 0 12px 0; font-size:18px; }
+    #drawCanvas { border:1px solid #ccc; border-radius:6px; display:block; touch-action:none; background:transparent; }
+    .tools { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-top:8px; }
+    label { font-size:14px; }
+    input[type="range"] { width:110px; }
+    button { padding:8px 10px; cursor:pointer; border-radius:6px; border:1px solid rgba(0,0,0,0.08); background:white; }
+    .small { padding:6px 8px; font-size:13px; }
+    .game-wrap { width:100%; display:flex; flex-direction:column; align-items:center; gap:8px; }
+    canvas#gameCanvas { border-radius:6px; background:linear-gradient(#7ec8ff,#5fb0ff); display:block; }
+    .status { display:flex; gap:12px; align-items:center; font-weight:600; }
+    .row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+
+    .hint { font-size:13px; color:#333; margin-top:6px; }
+    footer { width:100%; text-align:center; color:#444; font-size:13px; margin-top:8px; }
+
+    @media (max-width:820px) {
+      .app { padding:8px; }
+      .left, .right { flex:1 1 100%; }
+    }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <div class="left">
+      <h2>🎨 Vẽ nhân vật (transparent nền)</h2>
+      <canvas id="drawCanvas" width="160" height="160"></canvas>
+
+      <div class="tools">
+        <label>Màu: <input id="colorPicker" type="color" value="#000000"></label>
+        <label>Size: <input id="brushSize" type="range" min="1" max="20" value="3"></label>
+        <button id="undoBtn" class="small">↶ Undo</button>
+        <button id="clearBtn" class="small">🧽 Xóa</button>
+      </div>
+
+      <div class="tools" style="margin-top:8px;">
+        <button id="saveLocal" class="small">💾 Lưu nhân vật (local)</button>
+        <button id="loadLocal" class="small">📂 Tải nhân vật (local)</button>
+        <button id="downloadBtn" class="small">⬇️ Tải ảnh</button>
+      </div>
+
+      <div style="margin-top:8px;">
+        <button id="startBtn" style="width:100%;">Bắt đầu chơi với nhân vật này 🕹️</button>
+      </div>
+
+      <p class="hint">Vẽ bằng chuột (desktop) hoặc tay (touch). Dùng "Bắt đầu" để vào game. Bạn có thể chia sẻ link sau khi tạo (nút Copy Link trong game).</p>
+    </div>
+
+    <div class="right">
+      <h2>🕹 Game (Flappy Custom)</h2>
+      <div class="game-wrap">
+        <canvas id="gameCanvas" width="360" height="640"></canvas>
+
+        <div class="row">
+          <div class="status">Score: <span id="score">0</span></div>
+          <div class="status">Best: <span id="bestScore">0</span></div>
+          <div class="status">State: <span id="state">Ready</span></div>
+        </div>
+
+        <div class="row" style="margin-top:6px;">
+          <button id="playBtn">▶️ Play</button>
+          <button id="restartBtn">🔁 Restart</button>
+          <button id="copyLinkBtn">🔗 Copy Share Link</button>
+          <button id="loadImgBtn">🖼 Load from URL</button>
+        </div>
+
+        <p class="hint">Controls: Click / Tap / Space to flap. On mobile, tap the screen.</p>
+      </div>
+    </div>
+
+    <footer>Made with ❤️ — Lưu ý: link chia sẻ chứa ảnh Base64 có thể rất dài.</footer>
+  </div>
+
+<script>
+/* -----------------------------
+  Helper: read URL param ?img=...
+------------------------------*/
+function getParam(name) {
+  const u = new URL(window.location.href);
+  return u.searchParams.get(name);
+}
+
+/* -----------------------------
+  Drawing area
+------------------------------*/
+const drawCanvas = document.getElementById('drawCanvas');
+const dctx = drawCanvas.getContext('2d');
+dctx.imageSmoothingEnabled = true;
+let drawing=false, lastX=0, lastY=0;
+const colorPicker = document.getElementById('colorPicker');
+const brushSize = document.getElementById('brushSize');
+const clearBtn = document.getElementById('clearBtn');
+const undoBtn = document.getElementById('undoBtn');
+
+let historyStack = [];
+
+// push current state to history (limit)
+function pushHistory(){
+  try {
+    if (historyStack.length > 10) historyStack.shift();
+    historyStack.push(drawCanvas.toDataURL());
+  } catch(e){}
+}
+function undo(){
+  if(historyStack.length){
+    const data = historyStack.pop();
+    const img = new Image();
+    img.onload = ()=> {
+      dctx.clearRect(0,0,drawCanvas.width,drawCanvas.height);
+      dctx.drawImage(img,0,0);
+    };
+    img.src = data;
+  } else {
+    dctx.clearRect(0,0,drawCanvas.width,drawCanvas.height);
+  }
+}
+
+function pointerPos(e){
+  const rect = drawCanvas.getBoundingClientRect();
+  if (e.touches && e.touches.length){
+    return { x: e.touches[0].clientX - rect.left, y: e.touches[0].clientY - rect.top };
+  } else {
+    return { x: e.clientX - rect.left, y: e.clientY - rect.top };
+  }
+}
+
+function startDraw(e){
+  e.preventDefault();
+  drawing=true;
+  const p = pointerPos(e);
+  lastX = p.x; lastY = p.y;
+  pushHistory();
+}
+function endDraw(e){
+  drawing=false;
+}
+function moveDraw(e){
+  if(!drawing) return;
+  e.preventDefault();
+  const p = pointerPos(e);
+  const size = Number(brushSize.value);
+  dctx.strokeStyle = colorPicker.value;
+  dctx.lineWidth = size*2;
+  dctx.lineCap = 'round';
+  dctx.lineJoin = 'round';
+  dctx.beginPath();
+  dctx.moveTo(lastX, lastY);
+  dctx.lineTo(p.x, p.y);
+  dctx.stroke();
+  // small circle to fill ends
+  dctx.beginPath();
+  dctx.arc(p.x, p.y, size, 0, Math.PI*2);
+  dctx.fillStyle = colorPicker.value;
+  dctx.fill();
+  lastX = p.x; lastY = p.y;
+}
+
+drawCanvas.addEventListener('mousedown', startDraw);
+drawCanvas.addEventListener('mousemove', moveDraw);
+drawCanvas.addEventListener('mouseup', endDraw);
+drawCanvas.addEventListener('mouseleave', endDraw);
+
+// touch
+drawCanvas.addEventListener('touchstart', startDraw, {passive:false});
+drawCanvas.addEventListener('touchmove', moveDraw, {passive:false});
+drawCanvas.addEventListener('touchend', endDraw);
+
+// clear / undo
+clearBtn.addEventListener('click', ()=> {
+  pushHistory();
+  dctx.clearRect(0,0,drawCanvas.width,drawCanvas.height);
+});
+undoBtn.addEventListener('click', undo);
+
+/* -----------------------------
+  Save / Load local
+------------------------------*/
+const saveLocal = document.getElementById('saveLocal');
+const loadLocal = document.getElementById('loadLocal');
+saveLocal.addEventListener('click', ()=> {
+  try {
+    const data = drawCanvas.toDataURL('image/png');
+    localStorage.setItem('flappy_custom_character', data);
+    alert('Đã lưu nhân vật vào localStorage.');
+  } catch(e){ alert('Lưu thất bại: ' + e.message); }
+});
+loadLocal.addEventListener('click', ()=> {
+  const data = localStorage.getItem('flappy_custom_character');
+  if (!data) { alert('Không có nhân vật đã lưu.'); return; }
+  const img = new Image();
+  img.onload = () => {
+    dctx.clearRect(0,0,drawCanvas.width,drawCanvas.height);
+    dctx.drawImage(img,0,0,drawCanvas.width,drawCanvas.height);
+  };
+  img.src = data;
+});
+
+/* -----------------------------
+  Download image
+------------------------------*/
+const downloadBtn = document.getElementById('downloadBtn');
+downloadBtn.addEventListener('click', ()=> {
+  const data = drawCanvas.toDataURL('image/png');
+  const a = document.createElement('a');
+  a.href = data;
+  a.download = 'character.png';
+  a.click();
+});
+
+/* -----------------------------
+  If URL ?img= present -> load into draw area automatically
+------------------------------*/
+const urlImg = getParam('img');
+if (urlImg) {
+  const img = new Image();
+  img.crossOrigin = 'anonymous';
+  img.onload = () => {
+    dctx.clearRect(0,0,drawCanvas.width,drawCanvas.height);
+    // draw centered & scaled to fit
+    const scale = Math.min(drawCanvas.width / img.width, drawCanvas.height / img.height);
+    const w = img.width * scale, h = img.height * scale;
+    dctx.drawImage(img, (drawCanvas.width - w)/2, (drawCanvas.height - h)/2, w, h);
+  };
+  img.src = urlImg;
+}
+
+/* -----------------------------
+  Game: Flappy
+------------------------------*/
+const gameCanvas = document.getElementById('gameCanvas');
+const gctx = gameCanvas.getContext('2d');
+
+let characterImg = null; // Image object for character
+const bird = { x: 70, y: 200, w: 48, h: 48, vy: 0 };
+let pipes = [];
+let frame = 0;
+let score = 0;
+let best = Number(localStorage.getItem('flappy_best_score') || 0);
+document.getElementById('bestScore').textContent = best;
+
+let state = 'ready'; // ready | playing | over
+document.getElementById('state').textContent = state;
+document.getElementById('score').textContent = score;
+
+/* create character image from draw canvas (transparent) */
+function getCharacterImage() {
+  const data = drawCanvas.toDataURL('image/png'); // transparent bg
+  const img = new Image();
+  img.src = data;
+  return img;
+}
+
+/* If URL provided at load, use that image as character */
+function loadCharacterFromURLParam(){
+  if (urlImg) {
+    characterImg = new Image();
+    characterImg.src = urlImg;
+    characterImg.onload = ()=> {
+      // scale bird.w/h based on image aspect ratio if needed
+    };
+    return true;
+  }
+  return false;
+}
+loadCharacterFromURLParam();
+
+/* Start game with current drawCanvas image */
+const startBtn = document.getElementById('startBtn');
+startBtn.addEventListener('click', ()=> {
+  characterImg = getCharacterImage();
+  startGame();
+});
+
+/* Play / restart buttons */
+const playBtn = document.getElementById('playBtn');
+const restartBtn = document.getElementById('restartBtn');
+playBtn.addEventListener('click', ()=> {
+  if (state !== 'playing') {
+    if (!characterImg) characterImg = getCharacterImage();
+    startGame();
+  }
+});
+restartBtn.addEventListener('click', restartGame);
+
+/* Copy link button: builds URL with ?img=base64 */
+const copyLinkBtn = document.getElementById('copyLinkBtn');
+copyLinkBtn.addEventListener('click', async ()=> {
+  try {
+    const data = drawCanvas.toDataURL('image/png');
+    // build URL (encode)
+    const base = window.location.origin + window.location.pathname;
+    const url = base + '?img=' + encodeURIComponent(data);
+    // copy to clipboard
+    await navigator.clipboard.writeText(url);
+    alert('Link đã được copy vào clipboard. (Có thể rất dài)');
+  } catch(e){
+    alert('Copy link thất bại: ' + e.message);
+  }
+});
+
+/* Load image from prompt (paste URL) */
+const loadImgBtn = document.getElementById('loadImgBtn');
+loadImgBtn.addEventListener('click', ()=> {
+  const url = prompt('Dán URL ảnh (data:image/png;base64,... hoặc link trực tiếp):');
+  if (!url) return;
+  const img = new Image();
+  img.crossOrigin = 'anonymous';
+  img.onload = ()=> {
+    // draw into drawCanvas
+    dctx.clearRect(0,0,drawCanvas.width,drawCanvas.height);
+    const scale = Math.min(drawCanvas.width / img.width, drawCanvas.height / img.height);
+    const w = img.width * scale, h = img.height * scale;
+    dctx.drawImage(img, (drawCanvas.width - w)/2, (drawCanvas.height - h)/2, w, h);
+  };
+  img.onerror = ()=> alert('Không tải được ảnh.');
+  img.src = url;
+});
+
+/* Flap controls (click/touch/space) */
+function flap(){
+  if (state === 'ready') {
+    state = 'playing';
+    document.getElementById('state').textContent = state;
+  }
+  if (state === 'playing') {
+    bird.vy = -7;
+  } else if (state === 'over') {
+    restartGame();
+  }
+}
+window.addEventListener('keydown', (e)=> { if (e.code === 'Space') { e.preventDefault(); flap(); } });
+gameCanvas.addEventListener('click', flap);
+gameCanvas.addEventListener('touchstart', (e)=> { e.preventDefault(); flap(); }, {passive:false});
+
+/* Game functions */
+function startGame(){
+  // reset
+  pipes = [];
+  frame = 0;
+  score = 0;
+  bird.y = gameCanvas.height / 2;
+  bird.vy = 0;
+  state = 'ready';
+  document.getElementById('state').textContent = state;
+  document.getElementById('score').textContent = score;
+
+  // ensure characterImg exists
+  if (!characterImg) characterImg = getCharacterImage();
+
+  // start loop
+  if (!window._gameLoopRunning) {
+    window._gameLoopRunning = true;
+    requestAnimationFrame(loop);
+  }
+}
+
+function restartGame(){
+  pipes = [];
+  frame = 0;
+  score = 0;
+  bird.y = gameCanvas.height / 2;
+  bird.vy = 0;
+  state = 'ready';
+  document.getElementById('state').textContent = state;
+  document.getElementById('score').textContent = score;
+}
+
+function createPipe(){
+  const gap = 140;
+  const top = Math.floor(Math.random() * (gameCanvas.height - gap - 120)) + 40;
+  pipes.push({ x: gameCanvas.width + 20, top });
+}
+
+function loop(){
+  frame++;
+  // clear
+  gctx.clearRect(0,0,gameCanvas.width,gameCanvas.height);
+
+  // background simple (sky gradient already CSS), draw ground
+  const groundH = 60;
+  gctx.fillStyle = '#5aa1ff';
+  gctx.fillRect(0, gameCanvas.height - groundH, gameCanvas.width, groundH);
+
+  if (state === 'playing') {
+    // gravity
+    bird.vy += 0.35;
+    bird.y += bird.vy;
+
+    // spawn pipes
+    if (frame % 90 === 0) createPipe();
+
+    // move pipes & collision & scoring
+    for (let i = pipes.length -1; i>=0; i--){
+      const p = pipes[i];
+      p.x -= 2.6;
+      // draw pipe as image-like (you can replace with nicer sprites)
+      gctx.fillStyle = '#1f8a33';
+      gctx.fillRect(p.x, 0, 64, p.top);
+      gctx.fillRect(p.x, p.top + 140, 64, gameCanvas.height);
+
+      // collision
+      if (bird.x + bird.w > p.x && bird.x < p.x + 64) {
+        if (bird.y < p.top || bird.y + bird.h > p.top + 140) {
+          // hit
+          state = 'over';
+        }
+      }
+
+      // score when pipe passed
+      if (!p.scored && p.x + 64 < bird.x) { score++; p.scored = true; document.getElementById('score').textContent = score; }
+    }
+
+    // ground collision
+    if (bird.y + bird.h > gameCanvas.height - groundH) state = 'over';
+
+  } else if (state === 'ready') {
+    // slight bobbing
+    bird.y += Math.sin(frame/10) * 0.6;
+    // draw some pipes occasionally for preview
+    if (frame % 150 === 0) {
+      // noop
+    }
+  } else if (state === 'over') {
+    // show overlay maybe
+    // update best score
+    if (score > best) {
+      best = score;
+      localStorage.setItem('flappy_best_score', best);
+      document.getElementById('bestScore').textContent = best;
+    }
+  }
+
+  // draw pipes (already drawn)
+  // draw character
+  if (characterImg && characterImg.complete) {
+    // draw with slight rotation based on velocity
+    const rot = Math.max(-0.6, Math.min(0.8, bird.vy * 0.06));
+    gctx.save();
+    gctx.translate(bird.x + bird.w/2, bird.y + bird.h/2);
+    gctx.rotate(rot);
+    gctx.drawImage(characterImg, -bird.w/2, -bird.h/2, bird.w, bird.h);
+    gctx.restore();
+  } else {
+    // if no image, draw placeholder
+    gctx.fillStyle = 'yellow';
+    gctx.fillRect(bird.x, bird.y, bird.w, bird.h);
+  }
+
+  // HUD already updated score text element
+
+  // if over, show message
+  if (state === 'over') {
+    gctx.fillStyle = 'rgba(0,0,0,0.5)';
+    gctx.fillRect(40, gameCanvas.height/2 - 60, gameCanvas.width - 80, 120);
+    gctx.fillStyle = '#fff';
+    gctx.font = '22px sans-serif';
+    gctx.textAlign = 'center';
+    gctx.fillText('Game Over', gameCanvas.width/2, gameCanvas.height/2 - 10);
+    gctx.font = '16px sans-serif';
+    gctx.fillText('Nhấn Restart hoặc chạm để chơi lại', gameCanvas.width/2, gameCanvas.height/2 + 20);
+  }
+
+  // loop
+  requestAnimationFrame(loop);
+}
+
+/* on first load show initial preview character from draw area if available */
+(function previewCharacter(){
+  characterImg = new Image();
+  characterImg.src = drawCanvas.toDataURL();
+})();
+
+/* Prevent page scroll on touch for game canvas */
+gameCanvas.addEventListener('touchmove', (e)=> { e.preventDefault(); }, {passive:false});
+
+</script>
+</body>
+</html>
